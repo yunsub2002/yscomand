@@ -1,0 +1,85 @@
+name: 서핑 게임 안드로이드 앱
+# 게임이나 앱 파일이 바뀌면: 앱을 만들어 가상 안드로이드 폰에서 켜 보고 화면을 찍음 (휴대폰에 바로 깔 수 있는 시험판 APK 도 나옴)
+# 직접 실행 + store=yes: 플레이스토어에 올릴 서명된 AAB 파일을 만듦
+on:
+  push:
+    branches: [main]
+    paths: ['surf/**', 'surf-android/**', '.github/workflows/surf-android.yml']
+  workflow_dispatch:
+    inputs:
+      store:
+        description: '플레이스토어용 파일(AAB) 만들기'
+        type: choice
+        default: 'no'
+        options: ['no', 'yes']
+permissions:
+  contents: write
+concurrency:
+  group: surf-android
+  cancel-in-progress: true
+env:
+  BUILD_NO: ${{ github.run_number }}
+jobs:
+  check:
+    if: github.event_name == 'push' || github.event.inputs.store != 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.14.3' }
+      - name: 시험판 앱 만들기
+        run: |
+          mkdir -p out
+          (cd surf-android && gradle --no-daemon :app:assembleDebug)
+          cp surf-android/app/build/outputs/apk/debug/app-debug.apk out/bigwave-test.apk
+      - name: 가상 폰 준비
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: 가상 폰에서 켜 보기
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash surf-android/try.sh
+      - name: 결과 올리기
+        if: always()
+        run: |
+          mkdir -p out; date -u +"%F %T UTC ${{ github.sha }} ${{ job.status }}" > out/when.txt
+          gh release delete surf-android-test --yes --cleanup-tag 2>/dev/null || true
+          gh release create surf-android-test out/* --prerelease --title "서핑 게임 안드로이드 앱 시험" --notes "bigwave-test.apk 를 안드로이드 폰에서 열면 설치됩니다. 가상 폰 화면과 기록도 함께 있습니다 (자동)"
+  store:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.store == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KEY_B64: ${{ secrets.ANDROID_KEY_B64 }}
+      KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 서명 열쇠 확인
+        run: |
+          for v in KEY_B64 KEY_PASSWORD; do [ -n "${!v}" ] || { echo "::error::GitHub Secrets 에 서명 열쇠가 없어요 (ANDROID_$v). surf-android/출시순서.html 의 3단계를 봐 주세요."; exit 1; }; done
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.14.3' }
+      - name: 출시용 앱 만들기
+        run: cd surf-android && gradle --no-daemon :app:bundleRelease
+      - name: 서명하기
+        run: bash surf-android/sign.sh surf-android/app/build/outputs/bundle/release/app-release.aab "bigwave-$BUILD_NO.aab"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bigwave-playstore
+          path: bigwave-*.aab
+          if-no-files-found: error

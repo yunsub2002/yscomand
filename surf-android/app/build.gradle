@@ -1,0 +1,26 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.yunsub2002.bigwavesurf'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.yunsub2002.bigwavesurf'
+        minSdk 26
+        targetSdk 36
+        // 올릴 때마다 커져야 하는 번호. GitHub 이 실행 번호를 넣어 준다
+        versionCode((System.getenv('BUILD_NO') ?: '1').toInteger())
+        versionName '1.0.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main.assets.srcDirs = [layout.buildDirectory.dir('game')]
+}
+
+// 게임 본체(../surf)를 앱 안으로 복사.
+def copyGame = tasks.register('copyGame', Sync) {
+    from(rootProject.file('../surf')) { exclude 'sw.js', 'icon-512.png', 'privacy.html', 'support.html' }
+    into layout.buildDirectory.dir('game/web')
+}
+tasks.named('preBuild') { dependsOn copyGame }
