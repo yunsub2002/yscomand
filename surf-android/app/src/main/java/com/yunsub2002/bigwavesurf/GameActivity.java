@@ -90,7 +90,8 @@ public final class GameActivity extends Activity {
         web.setWebViewClient(new Client());
         setContentView(web);
         fullScreen();
-        web.loadUrl(HOME);
+        // light: 그래픽 장치가 없는 가상 폰 시험에서 화질을 낮춘다
+        web.loadUrl(HOME + (getIntent().getBooleanExtra("light", false) ? "?q=0" : ""));
     }
 
     // ---- 화면 ----

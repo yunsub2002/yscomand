@@ -1,5 +1,5 @@
 name: 서핑 게임 안드로이드 앱
-# 게임이나 앱 파일이 바뀌면: 앱을 만들어 가상 안드로이드 폰에서 켜 보고 화면을 찍음 (휴대폰에 바로 깔 수 있는 시험판 APK 도 나옴)
+# 게임이나 앱 파일이 바뀌면: 휴대폰에 바로 깔 수 있는 시험판 APK 를 만들고, 이어서 가상 폰에서 켜 보고 화면을 찍음
 # 직접 실행 + store=yes: 플레이스토어에 올릴 서명된 AAB 파일을 만듦
 on:
   push:
@@ -20,10 +20,11 @@ concurrency:
 env:
   BUILD_NO: ${{ github.run_number }}
 jobs:
-  check:
+  # 1) 시험판 앱을 만들어 바로 내려받을 수 있게 올린다 (몇 분)
+  build:
     if: github.event_name == 'push' || github.event.inputs.store != 'yes'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -37,27 +38,48 @@ jobs:
           mkdir -p out
           (cd surf-android && gradle --no-daemon :app:assembleDebug)
           cp surf-android/app/build/outputs/apk/debug/app-debug.apk out/bigwave-test.apk
+          date -u +"%F %T UTC ${{ github.sha }}" > out/when.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: bigwave-test, path: out/bigwave-test.apk, if-no-files-found: error }
+      - name: 내려받을 수 있게 올리기
+        run: |
+          gh release delete surf-android-test --yes --cleanup-tag 2>/dev/null || true
+          gh release create surf-android-test out/* --target "$GITHUB_SHA" --prerelease --title "서핑 게임 안드로이드 앱 시험" --notes "bigwave-test.apk 를 안드로이드 폰에서 열면 설치됩니다. 가상 폰 화면은 조금 뒤에 추가됩니다 (자동)"
+  # 2) 가상 폰에서 켜 보고 화면을 찍는다. 느리거나 실패해도 위의 앱에는 영향이 없다
+  phone:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bigwave-test, path: out }
       - name: 가상 폰 준비
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: 가상 폰에서 켜 보기
+        timeout-minutes: 15
         continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
+          api-level: 34
           target: google_apis
           arch: x86_64
-          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          script: bash surf-android/try.sh
-      - name: 결과 올리기
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -skin 800x360
+          script: timeout -k 10 480 bash surf-android/try.sh
+      - name: 화면 올리기
         if: always()
         run: |
-          mkdir -p out; date -u +"%F %T UTC ${{ github.sha }} ${{ job.status }}" > out/when.txt
-          gh release delete surf-android-test --yes --cleanup-tag 2>/dev/null || true
-          gh release create surf-android-test out/* --prerelease --title "서핑 게임 안드로이드 앱 시험" --notes "bigwave-test.apk 를 안드로이드 폰에서 열면 설치됩니다. 가상 폰 화면과 기록도 함께 있습니다 (자동)"
+          rm -f out/bigwave-test.apk
+          find out -type f -size 0 -delete
+          [ -n "$(ls -A out)" ] || { echo "::warning::가상 폰 화면을 찍지 못했어요. 앱 파일은 그대로 쓸 수 있습니다."; exit 0; }
+          gh release upload surf-android-test out/* --clobber
   store:
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.store == 'yes'
     runs-on: ubuntu-latest
